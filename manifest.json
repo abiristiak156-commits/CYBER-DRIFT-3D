@@ -1,0 +1,9 @@
+{
+  "name": "Cyber-Drift 3D Racing",
+  "short_name": "CyberDrift3D",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#050510",
+  "theme_color": "#ec4899"
+}
