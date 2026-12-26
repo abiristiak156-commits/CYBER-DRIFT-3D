@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.json">
+<title>CYBER-DRIFT 3D | Nitro Racing Mobile App</title>
+<style>
+  * { box-sizing: border-box; user-select: none; -webkit-touch-callout: none; }
+  body { background:#04040c; color:#fff; font-family:Consolas,monospace; margin:0; overflow:hidden; display:flex; flex-direction:column; align-items:center; justify-content:center; height:100vh; }
+  canvas { width:100vw; height:100vh; display:block; background:#070718; }
+  .hud { position:fixed; top:12px; left:16px; right:16px; display:flex; justify-content:space-between; pointer-events:none; z-index:10; }
+  .hud-box { background:rgba(9,13,28,0.82); border:1px solid #ec4899; padding:8px 14px; border-radius:8px; font-size:0.9rem; box-shadow:0 0 12px rgba(236,72,153,0.4); }
+  .touch-ui { position:fixed; bottom:18px; left:18px; right:18px; display:flex; justify-content:space-between; align-items:flex-end; z-index:20; pointer-events:none; }
+  .steer-group, .action-group { display:flex; gap:12px; pointer-events:auto; }
+  .btn { width:68px; height:68px; border-radius:50%; border:2px solid #22d3ee; background:rgba(6,182,212,0.22); color:#fff; font-size:1.4rem; font-weight:bold; display:flex; align-items:center; justify-content:center; backdrop-filter:blur(4px); cursor:pointer; }
+  .btn:active { background:rgba(6,182,212,0.55); transform:scale(0.94); }
+  .btn.nitro { border-color:#f59e0b; background:rgba(245,158,11,0.28); font-size:0.85rem; width:76px; height:76px; }
+  .btn.nitro:active { background:rgba(245,158,11,0.65); }
+  #overlay { position:fixed; inset:0; background:rgba(4,4,12,0.88); display:flex; flex-direction:column; align-items:center; justify-content:center; z-index:30; text-align:center; padding:20px; }
+  #overlay h1 { color:#f472b6; font-size:2.1rem; margin:0 0 8px 0; text-shadow:0 0 16px #ec4899; }
+  .start-btn { background:#ec4899; color:#fff; border:none; padding:14px 32px; font-size:1.1rem; font-weight:bold; border-radius:10px; cursor:pointer; margin-top:16px; box-shadow:0 0 20px #ec4899; }
+</style>
+</head>
+<body>
+
+<div class="hud">
+  <div class="hud-box">SPEED: <strong id="speedHud" style="color:#22d3ee;">0</strong> KM/H<br>SCORE: <strong id="scoreHud" style="color:#fbbf24;">0</strong></div>
+  <div class="hud-box" style="text-align:right;">NITRO: <strong id="nitroHud" style="color:#f59e0b;">100%</strong><br>BEST: <strong id="bestHud" style="color:#34d399;">0</strong></div>
+</div>
+
+<canvas id="roadCanvas"></canvas>
+
+<div class="touch-ui">
+  <div class="steer-group">
+    <div class="btn" id="leftBtn">◀</div>
+    <div class="btn" id="rightBtn">▶</div>
+  </div>
+  <div class="action-group">
+    <div class="btn nitro" id="nitroBtn">🔥<br>NITRO</div>
+  </div>
+</div>
+
+<div id="overlay">
+  <h1>CYBER-DRIFT 3D</h1>
+  <p style="color:#67e8f9;margin:4px 0;">High-Speed Pseudo-3D Nitro Racing Engine</p>
+  <small style="color:#94a3b8;">Created by Istiak Abir & Nusrat Jahan Orin (ICE, BAUET)</small>
+  <button class="start-btn" onclick="startGame()">▶ START RACE</button>
+</div>
+
+<script>
+const canvas = document.getElementById('roadCanvas');
+const ctx = canvas.getContext('2d');
+let W, H;
+function resize(){ W = canvas.width = window.innerWidth; H = canvas.height = window.innerHeight; }
+window.addEventListener('resize', resize); resize();
+
+// Web Audio Synthesizer for Engine & Crash Sound
+let audioCtx = null;
+function playTone(freq, dur, type='sawtooth', vol=0.06){
+  try {
+    if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type; osc.frequency.value = freq;
+    gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.start(); osc.stop(audioCtx.currentTime + dur);
+  } catch(e){}
+}
+
+let running = false, playerX = 0, speed = 0, score = 0, nitro = 100, roadCurve = 0, curveTarget = 0, tick = 0;
+let best = localStorage.getItem('cyberDriftBest') || 0;
+document.getElementById('bestHud').innerText = best;
+
+const keys = { left: false, right: false, nitro: false };
+window.addEventListener('keydown', e => {
+  if(e.key === 'ArrowLeft' || e.key === 'a') keys.left = true;
+  if(e.key === 'ArrowRight' || e.key === 'd') keys.right = true;
+  if(e.key === ' ' || e.key === 'Shift' || e.key === 'ArrowUp') keys.nitro = true;
+});
+window.addEventListener('keyup', e => {
+  if(e.key === 'ArrowLeft' || e.key === 'a') keys.left = false;
+  if(e.key === 'ArrowRight' || e.key === 'd') keys.right = false;
+  if(e.key === ' ' || e.key === 'Shift' || e.key === 'ArrowUp') keys.nitro = false;
+});
+
+function bindTouch(id, prop){
+  const el = document.getElementById(id);
+  el.addEventListener('pointerdown', e => { e.preventDefault(); keys[prop] = true; });
+  el.addEventListener('pointerup', e => { e.preventDefault(); keys[prop] = false; });
+  el.addEventListener('pointerleave', () => { keys[prop] = false; });
+}
+bindTouch('leftBtn', 'left'); bindTouch('rightBtn', 'right'); bindTouch('nitroBtn', 'nitro');
+
+let traffic = [];
+function startGame(){
+  document.getElementById('overlay').style.display = 'none';
+  running = true; playerX = 0; speed = 140; score = 0; nitro = 100; traffic = []; tick = 0;
+  playTone(220, 0.3, 'triangle', 0.1);
+}
+
+function update(){
+  if(running){
+    tick++;
+    const boosting = keys.nitro && nitro > 2;
+    const targetSpeed = boosting ? 320 : 210;
+    speed += (targetSpeed - speed) * 0.04;
+    if(boosting){ nitro = Math.max(0, nitro - 0.6); if(tick % 6 === 0) playTone(140 + speed*0.4, 0.08); }
+    else { nitro = Math.min(100, nitro + 0.18); }
+
+    if(tick % 140 === 0) curveTarget = (Math.random() - 0.5) * 1.6;
+    roadCurve += (curveTarget - roadCurve) * 0.015;
+
+    const steerPower = 0.032 * (speed / 200);
+    if(keys.left) playerX -= steerPower;
+    if(keys.right) playerX += steerPower;
+    playerX -= roadCurve * 0.008 * (speed / 200);
+
+    if(Math.abs(playerX) > 1.05){ speed *= 0.94; } // Off-road slowdown
+    playerX = Math.max(-1.4, Math.min(1.4, playerX));
+
+    score += speed * 0.015;
+    if(tick % Math.max(28, Math.floor(65 - speed/8)) === 0){
+      traffic.push({ lane: (Math.random() - 0.5) * 1.4, z: 1.0, color: Math.random() > 0.5 ? '#f43f5e' : '#a855f7' });
+    }
+
+    for(let i = traffic.length - 1; i >= 0; i--){
+      let car = traffic[i];
+      car.z -= (speed / 12000);
+      if(car.z < 0.14 && car.z > 0.05 && Math.abs(car.lane - playerX) < 0.26){
+        running = false;
+        playTone(75, 0.5, 'sawtooth', 0.15);
+        if(Math.floor(score) > best){ best = Math.floor(score); localStorage.setItem('cyberDriftBest', best); document.getElementById('bestHud').innerText = best; }
+        document.getElementById('overlay').innerHTML = `<h1>CRASHED!</h1><p style="font-size:1.2rem;color:#fbbf24;">FINAL SCORE: ${Math.floor(score)}</p><button class="start-btn" onclick="startGame()">🔄 RACE AGAIN</button>`;
+        document.getElementById('overlay').style.display = 'flex';
+      }
+      if(car.z <= 0) traffic.splice(i, 1);
+    }
+
+    document.getElementById('speedHud').innerText = Math.floor(speed);
+    document.getElementById('scoreHud').innerText = Math.floor(score);
+    document.getElementById('nitroHud').innerText = Math.floor(nitro) + '%';
+  }
+  drawRoad();
+  requestAnimationFrame(update);
+}
+
+function drawRoad(){
+  ctx.clearRect(0, 0, W, H);
+  const horizonY = H * 0.44;
+
+  // Cyber Sky & Neon Sun
+  const grad = ctx.createLinearGradient(0, 0, 0, horizonY);
+  grad.addColorStop(0, '#040410'); grad.addColorStop(1, '#1e1035');
+  ctx.fillStyle = grad; ctx.fillRect(0, 0, W, horizonY);
+
+  ctx.fillStyle = '#f59e0b';
+  ctx.beginPath(); ctx.arc(W/2 + roadCurve*60, horizonY - 25, 48, Math.PI, 0); ctx.fill();
+
+  // Pseudo-3D Road Strips
+  const strips = 70;
+  for(let i = 0; i < strips; i++){
+    let p1 = i / strips, p2 = (i + 1) / strips;
+    let y1 = horizonY + p1 * (H - horizonY);
+    let y2 = horizonY + p2 * (H - horizonY);
+    let roadW1 = W * (0.04 + p1 * 0.46);
+    let roadW2 = W * (0.04 + p2 * 0.46);
+    let cx1 = W/2 + roadCurve * Math.pow(1 - p1, 2) * 180 - playerX * p1 * (W * 0.35);
+    let cx2 = W/2 + roadCurve * Math.pow(1 - p2, 2) * 180 - playerX * p2 * (W * 0.35);
+
+    let stripe = Math.floor((p1 * 18) - (tick * speed * 0.0012)) % 2 === 0;
+    ctx.fillStyle = stripe ? '#090d16' : '#0f172a';
+    ctx.fillRect(0, y1, W, y2 - y1 + 1);
+
+    // Road Surface
+    ctx.fillStyle = stripe ? '#111827' : '#1e293b';
+    ctx.beginPath();
+    ctx.moveTo(cx1 - roadW1, y1); ctx.lineTo(cx1 + roadW1, y1);
+    ctx.lineTo(cx2 + roadW2, y2); ctx.lineTo(cx2 - roadW2, y2);
+    ctx.fill();
+
+    // Neon Edge Curbs
+    ctx.fillStyle = stripe ? '#ec4899' : '#22d3ee';
+    ctx.fillRect(cx2 - roadW2 - 6*p2, y1, 8*p2, y2 - y1 + 1);
+    ctx.fillRect(cx2 + roadW2 - 2*p2, y1, 8*p2, y2 - y1 + 1);
+  }
+
+  // Traffic Cars
+  traffic.sort((a,b) => b.z - a.z).forEach(car => {
+    let p = 1 - car.z;
+    if(p < 0) return;
+    let y = horizonY + p * (H - horizonY);
+    let roadW = W * (0.04 + p * 0.46);
+    let cx = W/2 + roadCurve * Math.pow(1 - p, 2) * 180 - playerX * p * (W * 0.35);
+    let carX = cx + car.lane * roadW * 0.7;
+    let cw = 54 * p, ch = 32 * p;
+    ctx.fillStyle = car.color;
+    ctx.fillRect(carX - cw/2, y - ch, cw, ch);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(carX - cw*0.35, y - ch*0.4, cw*0.2, ch*0.2);
+    ctx.fillRect(carX + cw*0.15, y - ch*0.4, cw*0.2, ch*0.2);
+  });
+
+  // Player Supercar (Bottom Center)
+  const pw = 76, ph = 42, px = W/2, py = H - 35;
+  ctx.fillStyle = '#06b6d4';
+  ctx.shadowColor = '#22d3ee'; ctx.shadowBlur = 18;
+  ctx.fillRect(px - pw/2, py - ph, pw, ph);
+  ctx.shadowBlur = 0;
+  // Nitro Flame
+  if(keys.nitro && nitro > 2){
+    ctx.fillStyle = '#f59e0b';
+    ctx.beginPath(); ctx.arc(px - 18, py + 4, 8 + Math.random()*5, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(px + 18, py + 4, 8 + Math.random()*5, 0, Math.PI*2); ctx.fill();
+  }
+}
+
+update();
+</script>
+</body>
+</html>
